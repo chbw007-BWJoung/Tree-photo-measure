@@ -22,34 +22,20 @@ Supabase `tree_measurements` 테이블에 저장하는 웹앱(PWA)입니다.
 
 ---
 
-## 2. GitHub에서 할 일
+## 2. GitHub · Netlify 배포
 
-> Netlify로 배포한다면 3·4·5번 대신 Netlify에서 저장소를 연결하고,
-> **Environment variables**에 `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`를 넣으세요.
-> (빌드 설정과 Node 22는 `netlify.toml`에 들어 있습니다.)
+이 앱은 **GitHub 저장소 → Netlify 자동 배포**로 운영합니다. `main`에 올리면 Netlify가 자동으로 빌드·배포합니다.
 
-1. **새 저장소를 만듭니다.** 예: `tree-photo-measure`. Public으로 만들어야 무료 Pages를 쓸 수 있습니다.
-2. **이 폴더 전체를 올립니다.** 숨김 폴더 `.github`도 함께 올라가야 합니다.
-   ```bash
-   git init
-   git add .
-   git commit -m "사진 수목측정 첫 버전"
-   git branch -M main
-   git remote add origin https://github.com/<아이디>/tree-photo-measure.git
-   git push -u origin main
-   ```
-   웹에서 파일 업로드로 올릴 때는 `.github/workflows/deploy.yml`이 빠지지 않았는지 확인하세요.
-3. **Supabase 키를 Secrets에 등록합니다.** 저장소 **Settings → Secrets and variables → Actions**에서 설정합니다.
-   - **Secrets** 탭 → New repository secret
-     - `VITE_SUPABASE_URL` = Project URL
-     - `VITE_SUPABASE_ANON_KEY` = anon 키
-   - **Variables** 탭(선택) → `VITE_SURVEY_URL` = 기초현황조사표 전체 주소
-     (예: `https://<아이디>.github.io/<조사표저장소>/survey/index.html`)
-     이 값은 앱의 ⚙︎ 설정에서도 넣을 수 있습니다.
-4. **Pages를 켭니다.** **Settings → Pages → Build and deployment → Source: GitHub Actions**로 바꿉니다.
-5. **배포를 실행합니다.** **Actions** 탭에서 "GitHub Pages 배포"가 초록 체크로 끝나면
-   `https://<아이디>.github.io/tree-photo-measure/`에서 열립니다.
-   Secrets를 push한 뒤에 등록했다면 Actions → 배포 → **Run workflow**로 다시 실행하세요.
+1. **GitHub 저장소:** 이 폴더 전체를 올립니다(`package.json`이 저장소 맨 위에 있어야 함).
+2. **Netlify 연결:** Add new project → Import an existing project → GitHub → 이 저장소 선택.
+   목록에 안 보이면 Configure Netlify on GitHub에서 저장소 접근을 허용하세요.
+3. **빌드 설정:** Base directory는 비워 둡니다. 빌드 명령(`npm run build`), 결과 폴더(`dist`), Node 22는 `netlify.toml`에 들어 있습니다.
+4. **환경 변수:** Project configuration → Environment variables에 추가합니다.
+   - `VITE_SUPABASE_URL` = Project URL
+   - `VITE_SUPABASE_ANON_KEY` = anon 키
+   - (선택) `VITE_SURVEY_URL` = 기초현황조사표 전체 주소 — 앱의 ⚙︎ 설정에서도 넣을 수 있습니다.
+5. **배포:** Deploys에서 **Published**가 뜨면 `https://<프로젝트이름>.netlify.app`에서 열립니다.
+   환경 변수를 나중에 넣었다면 Trigger deploy → Clear cache and deploy site로 다시 배포하세요.
 
 ---
 
@@ -114,7 +100,7 @@ npm run dev              # 같은 Wi-Fi의 아이폰에서 http://<PC IP>:5173 �
 ## 폴더 구조
 
 ```
-.github/workflows/deploy.yml   GitHub Pages 자동 배포 (Node 22)
+netlify.toml                   Netlify 빌드 설정 (Node 22)
 public/                        manifest, 서비스워커(sw.js), 아이콘
 src/App.jsx                    홈 화면 (측정 기록 목록, 설정)
 src/supabaseClient.js          Supabase 연결 (환경변수)
