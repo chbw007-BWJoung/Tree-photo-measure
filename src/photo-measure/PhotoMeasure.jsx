@@ -608,7 +608,7 @@ export default function PhotoMeasure({
   };
   const afterSave = (row) => {
     setLS('photoMeasure.dist', dist);
-    setSavedNo(row.tree_no);
+    setSavedNo(row.tree_no ?? '–');
     onSaved?.(row);
     // 다음 No. = 오늘 가장 큰 번호 + 1 (재측정한 번호가 중간이어도 이어서 진행)
     let last = {};
@@ -620,6 +620,17 @@ export default function PhotoMeasure({
     if (top) { noTouched.current = false; setTreeNo(String(top + 1)); }
     setRep(null);
     setSpecies('');
+    // 측정값 클리어 : 점·결과·사진을 지우고 다음 나무 입력 화면으로 (거리·렌즈·기울기 설정은 유지)
+    seqMode.current = false;
+    ptsRef.current = null;
+    drag.current = null;
+    setPlacing(null);
+    setSelected(null);
+    setPts(null);
+    setNotes([]);
+    setPhoto(null);
+    setShowLens(false);
+    setStep('setup');
   };
 
   // ── 측정 사진(표시 포함) 저장 ──
@@ -684,6 +695,13 @@ export default function PhotoMeasure({
 
       {step === 'setup' && (
         <div className="pm-setup">
+          {savedNo !== null && !photo && (
+            <div className="pm-saved">
+              ✅ {msg || `No.${savedNo ?? '–'} 저장 완료`}
+              <div className="pm-saved-next">다음 나무: <b>No.{treeNo || '–'}</b> — 수종을 고르고 촬영하세요.</div>
+              {surveyUrl && <a className="pm-btn" href={surveyUrl + (surveyUrl.includes('?') ? '&' : '?') + 'import=1'}>📋 기초조사표 열기</a>}
+            </div>
+          )}
           {rep && (
             <div className="pm-redo">
               🔁 <b>No.{rep.treeNo} 재측정</b> — 저장하면 기존 기록을 대체합니다.
@@ -718,7 +736,7 @@ export default function PhotoMeasure({
             <li>거리는 줄자나 레이저 거리계로 <b>줄기 중심까지 수평거리</b>를 재세요. 수고 이상 떨어지면 정확합니다.</li>
             <li>밑동이 가려지거나 경사지라면 <b>기준자</b>(예: 2 m 측간)를 줄기 옆에 세우고 찍으세요.</li>
           </ul>
-          {msg && <p className="pm-msg">{msg}</p>}
+          {msg && !(savedNo !== null && !photo) && <p className="pm-msg">{msg}</p>}
           {pending > 0 && <p className="pm-msg">전송 대기 {pending}건 <button className="pm-btn" onClick={flushQueue}>지금 전송</button></p>}
         </div>
       )}
@@ -809,15 +827,6 @@ export default function PhotoMeasure({
               <button className="pm-btn pm-primary" onClick={save} disabled={busy || !measures}>저장</button>
             </div>
             </>)}
-            {savedNo !== null && (
-              <div className="pm-actions">
-                <label className="pm-btn pm-primary">
-                  📸 다음 나무 촬영
-                  <input type="file" accept="image/*" capture="environment" hidden onChange={(e) => { loadFile(e.target.files[0]); e.target.value = ''; }} />
-                </label>
-                {surveyUrl && <a className="pm-btn" href={surveyUrl + (surveyUrl.includes('?') ? '&' : '?') + 'import=1'}>기초조사표 열기</a>}
-              </div>
-            )}
           </div>
         </div>
       )}
