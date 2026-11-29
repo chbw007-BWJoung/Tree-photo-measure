@@ -5,21 +5,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LENSES, readExif, deviceName, focalPx, autoDetect, computeMeasures, breastRow, findTrunkEdges, rowForY, toPlane,
+  snapEdge, poleDistance,
 } from './core.js';
 import { readQueue, writeQueue, flushQueue as flushRows } from './queue.js';
 import './PhotoMeasure.css';
 
+// guide: 터치 안내 문구, snap: 자동 맞춤 방향('x' 좌우 경계 / 'y' 위아래 경계 / 없음)
 const HANDLES = {
-  top: { label: '꼭대기', color: '#ef4444' },
-  cb: { label: '지하고(첫 가지)', color: '#f59e0b' },
-  base: { label: '밑동', color: '#a855f7' },
-  cl: { label: '수관 좌', color: '#22c55e' },
-  cr: { label: '수관 우', color: '#22c55e' },
-  dl: { label: '흉고 좌', color: '#38bdf8' },
-  dr: { label: '흉고 우', color: '#38bdf8' },
-  poleT: { label: '기준자 위', color: '#f472b6' },
-  poleB: { label: '기준자 아래', color: '#f472b6' },
+  top: { label: '꼭대기', color: '#ef4444', guide: '나무 꼭대기(가장 높은 잎 끝)를 터치하세요', snap: 'y', out: -1 },
+  base: { label: '밑동', color: '#a855f7', guide: '밑동 — 줄기가 땅과 만나는 곳을 터치하세요' },
+  poleB: { label: '기준자 아래', color: '#f472b6', guide: '기준자 아래 끝(땅에 닿은 곳)을 터치하세요' },
+  poleT: { label: '기준자 위', color: '#f472b6', guide: '기준자 위 끝을 터치하세요' },
+  cb: { label: '지하고', color: '#f59e0b', guide: '지하고 — 첫 번째 산 가지가 줄기에서 갈라지는 곳을 터치하세요' },
+  cl: { label: '수관 좌', color: '#22c55e', guide: '수관(잎 덮인 부분) 왼쪽 끝을 터치하세요', snap: 'x', out: -1 },
+  cr: { label: '수관 우', color: '#22c55e', guide: '수관 오른쪽 끝을 터치하세요', snap: 'x', out: 1 },
+  dl: { label: '흉고 좌', color: '#38bdf8', guide: '파란 선(지면 위 1.2 m)에서 줄기 왼쪽 가장자리를 터치하세요', snap: 'x' },
+  dr: { label: '흉고 우', color: '#38bdf8', guide: '파란 선에서 줄기 오른쪽 가장자리를 터치하세요', snap: 'x' },
 };
+const ORDER = ['top', 'base', 'cb', 'cl', 'cr', 'dl', 'dr'];
+const ORDER_POLE = ['top', 'base', 'poleB', 'poleT', 'cb', 'cl', 'cr', 'dl', 'dr'];
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨';
 const DEFAULT_SPECIES = ['은행나무', '왕벚나무', '느티나무', '이팝나무', '양버즘나무', '소나무', '메타세쿼이아', '회화나무', '단풍나무', '중국단풍', '팽나무', '벚나무', '스트로브잣나무', '배롱나무'];
 const TABLE = 'tree_measurements';
 
@@ -69,6 +74,8 @@ export default function PhotoMeasure({
   const [pending, setPending] = useState(() => readQueue().length);
   const [savedNo, setSavedNo] = useState(null);
   const [selected, setSelected] = useState(null);
+  const [placing, setPlacing] = useState(null);   // 지금 터치로 찍을 점 (null = 찍기 끝, 끌어서 조정)
+  const [snapOn, setSnapOn] = useState(() => getLS('photoMeasure.snap', '1') === '1');
 
   const f35 = resolveF35(lensSel, customMm, photo) || 24;
   const f35Valid = resolveF35(lensSel, customMm, photo) !== null;
@@ -91,24 +98,35 @@ export default function PhotoMeasure({
   const raf = useRef(0);
   const camRef = useRef(null);
   const noTouched = useRef(!!startNo);
+  const seqMode = useRef(false);   // 처음부터 차례로 찍는 중인지 (아니면 점 하나만 다시 찍기)
+  const placingRef = useRef(null);
 
   const D = parseFloat(dist) || 0;
   const pitchDeg = parseFloat(pitch) || 0;
+  const order = usePole ? ORDER_POLE : ORDER;
+  // 기준자를 찍었으면 기준자로 계산한 거리를 화면 계산(흉고 1.2 m 선 등)에도 사용
+  const poleD = useMemo(() => (photo && usePole ? poleDistance(pts, {
+    W: photo.W, H: photo.H, f: focalPx(f35, photo.W, photo.H), pitch: pitchDeg,
+  }, parseFloat(poleLen)) : null), [photo, usePole, pts, f35, pitchDeg, poleLen]);
   const cam = useMemo(() => (photo ? {
-    W: photo.W, H: photo.H, f: focalPx(f35, photo.W, photo.H), pitch: pitchDeg, D: D || 20,
-  } : null), [photo, f35, pitchDeg, D]);
+    W: photo.W, H: photo.H, f: focalPx(f35, photo.W, photo.H), pitch: pitchDeg, D: poleD || D || 20,
+  } : null), [photo, f35, pitchDeg, D, poleD]);
   camRef.current = cam;
   ptsRef.current = pts;
+  placingRef.current = placing;
 
   // 흉고 행에 흉고 좌우점을 고정
   const effPts = useCallback((p, c) => {
-    if (!p || !c) return p;
+    if (!p || !c || !p.base) return p;
     const by = breastRow(p, c, bhHeight);
-    return { ...p, dl: { x: p.dl.x, y: by }, dr: { x: p.dr.x, y: by } };
+    const out = { ...p };
+    if (p.dl) out.dl = { x: p.dl.x, y: by };
+    if (p.dr) out.dr = { x: p.dr.x, y: by };
+    return out;
   }, [bhHeight]);
 
   const measures = useMemo(() => {
-    if (!pts || !cam) return null;
+    if (!pts || !cam || !Object.keys(pts).length) return null;
     return computeMeasures(effPts(pts, cam), {
       ...cam, D: D || 0, surface, poleLen: usePole ? parseFloat(poleLen) || 0 : 0,
     });
@@ -139,7 +157,7 @@ export default function PhotoMeasure({
         const ctrl = new AbortController();
         const timer = setTimeout(() => ctrl.abort(), 5000);
         const { data, error } = await supabase.from(TABLE).select('tree_no')
-          .eq('archived', false).eq('deleted', false).gte('created_at', d0.toISOString())
+          .eq('archived', false).gte('created_at', d0.toISOString())
           .not('tree_no', 'is', null).order('tree_no', { ascending: false }).limit(1)
           .abortSignal(ctrl.signal);
         clearTimeout(timer);
@@ -166,7 +184,7 @@ export default function PhotoMeasure({
       const W = Math.round(W0 * sc), H = Math.round(H0 * sc);
       const canvas = document.createElement('canvas');
       canvas.width = W; canvas.height = H;
-      canvas.getContext('2d').drawImage(img, 0, 0, W, H);
+      canvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, W, H);
       URL.revokeObjectURL(url);
       const fx = exif.focal35 && exif.focal35 > 5 && exif.focal35 < 400 ? exif.focal35 : null;
       const ph = { canvas, W, H, exif, f35Exif: fx };
@@ -182,7 +200,7 @@ export default function PhotoMeasure({
       setPhoto(ph);
       setStep('measure');
       setSavedNo(null);
-      runDetect(ph, resolveF35(sel, mm, ph) || 24);
+      startGuided();
       setMsg(fx ? '' : `사진에 초점거리 정보가 없습니다${dev ? ` (${dev})` : ''}. 아래 렌즈/초점거리를 확인하세요.`);
     } catch (e) {
       setMsg('사진을 열 수 없습니다. JPEG로 다시 시도해 주세요. (' + (e?.message || e) + ')');
@@ -223,10 +241,103 @@ export default function PhotoMeasure({
     const yb = toPlane(full.base, c).Y;
     full.poleB = { x: full.base.x + 0.6 * pxPerM, y: full.base.y };
     full.poleT = { x: full.base.x + 0.6 * pxPerM, y: rowForY(yb + (parseFloat(poleLen) || 2), c) };
+    if (!usePole) { delete full.poleB; delete full.poleT; }
     setPts(full);
     setNotes(nt);
+    seqMode.current = false;
+    setPlacing(null);
     fitView(ph);
+    setMsg('자동으로 놓은 점입니다. 틀린 점은 아래 점 이름을 눌러 다시 찍거나 끌어서 옮기세요.');
   };
+
+  // ── 순서대로 터치하기 ──
+  const startGuided = () => {
+    setPts({});
+    setNotes([]);
+    setSelected(null);
+    seqMode.current = true;
+    setPlacing((usePole ? ORDER_POLE : ORDER)[0]);
+  };
+  // 점 하나만 다시 찍기
+  const replacePoint = (key) => { seqMode.current = false; setSelected(key); setPlacing(key); };
+
+  // 터치한 곳 주변의 경계에 맞춤 (방식 2)
+  const snapPoint = (key, p) => {
+    const axis = HANDLES[key].snap;
+    if (!snapOn || !axis || !photo || !cam) return { p, snapped: false };
+    const pxPerM = cam.f / cam.D;
+    // 맞춤 범위 : 화면에서 손가락 오차(약 22 px)만큼, 단 실제 크기로도 제한 (흉고 ±12 cm, 그 외 ±60 cm)
+    const limit = (key === 'dl' || key === 'dr') ? 0.12 * pxPerM : 0.6 * pxPerM;
+    const R = Math.max(3, Math.min(22 / view.current.s, limit));
+    const x0 = Math.max(0, Math.floor(p.x - R - 4)), y0 = Math.max(0, Math.floor(p.y - R - 4));
+    const x1 = Math.min(photo.W, Math.ceil(p.x + R + 4)), y1 = Math.min(photo.H, Math.ceil(p.y + R + 4));
+    if (x1 - x0 < 3 || y1 - y0 < 3) return { p, snapped: false };
+    const img = photo.canvas.getContext('2d', { willReadFrequently: true }).getImageData(x0, y0, x1 - x0, y1 - y0);
+    const r = snapEdge(img, p.x - x0, p.y - y0, R, axis, HANDLES[key].out || 0);
+    if (!r) return { p, snapped: false };
+    return { p: axis === 'x' ? { x: r.pos + x0, y: p.y } : { x: p.x, y: r.pos + y0 }, snapped: true };
+  };
+
+  const placePoint = (key, raw) => {
+    let p = { x: Math.min(Math.max(raw.x, 0), photo.W), y: Math.min(Math.max(raw.y, 0), photo.H) };
+    if ((key === 'dl' || key === 'dr') && ptsRef.current?.base) p.y = breastRow(ptsRef.current, camRef.current, bhHeight);
+    const sn = snapPoint(key, p);
+    const next = { ...ptsRef.current, [key]: sn.p };
+    ptsRef.current = next;
+    setPts(next);
+    setMsg(sn.snapped ? `${HANDLES[key].label}: 경계에 맞췄습니다` : '');
+    if (seqMode.current) {
+      const i = order.indexOf(key);
+      const nxt = order.slice(i + 1).find((k) => !next[k]);
+      if (nxt) { setPlacing(nxt); return; }
+      seqMode.current = false;
+      setPlacing(null);
+      setSelected(null);
+      fitView();
+      setMsg('측정 완료 — 점을 끌어 미세 조정하거나, 아래 점 이름을 눌러 다시 찍을 수 있습니다.');
+    } else { setPlacing(null); }
+  };
+  const prevStep = () => {
+    const i = order.indexOf(placing);
+    if (i <= 0) return;
+    const prev = order[i - 1];
+    const next = { ...ptsRef.current }; delete next[prev];
+    setPts(next);
+    seqMode.current = true;
+    setPlacing(prev);
+  };
+  const skipStep = () => {
+    if (!placing) return;
+    if (!seqMode.current) { setPlacing(null); return; }
+    const i = order.indexOf(placing);
+    const nxt = order.slice(i + 1).find((k) => !ptsRef.current?.[k]);
+    if (nxt) setPlacing(nxt);
+    else { seqMode.current = false; setPlacing(null); fitView(); }
+  };
+
+  // 찍기 시작/끝에 아래 칸이 접히거나 펼쳐져 사진 영역 크기가 바뀌므로 다시 맞춤
+  const wasPlacing = useRef(false);
+  useEffect(() => {
+    const now = !!placing;
+    if (now !== wasPlacing.current && (!now || seqMode.current) && placing !== 'dl' && placing !== 'dr') {
+      requestAnimationFrame(() => fitView());
+    }
+    wasPlacing.current = now;
+  }, [placing]); // eslint-disable-line
+
+  // 흉고 단계에서는 밑동 위 1.2 m 부분을 자동 확대 (줄기 폭이 화면에서 커지도록)
+  useEffect(() => {
+    if ((placing !== 'dl' && placing !== 'dr') || !cam || !ptsRef.current?.base) return;
+    const cv = cvRef.current; if (!cv) return;
+    const r = cv.getBoundingClientRect();
+    const by = breastRow(ptsRef.current, cam, bhHeight);
+    const pxPerM = cam.f / cam.D;
+    const want = Math.min(6, r.width / (1.6 * pxPerM)); // 화면 폭 = 약 1.6 m
+    if (view.current.s >= want * 0.95 && placing === 'dr') return;
+    const cx = ptsRef.current.dl ? ptsRef.current.dl.x + 0.15 * pxPerM : ptsRef.current.base.x;
+    view.current = { s: want, ox: r.width / 2 - cx * want, oy: r.height * 0.45 - by * want };
+    schedule();
+  }, [placing]); // eslint-disable-line
 
   // ── 화면 맞춤 / 그리기 ──
   const fitView = (ph = photo) => {
@@ -248,17 +359,25 @@ export default function PhotoMeasure({
       ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.stroke();
     };
     const e = effPts(p, c);
-    line({ x: e.base.x, y: e.top.y }, e.base, '#ffffffaa', true);
-    line(e.top, { x: e.base.x, y: e.top.y }, '#ef4444aa', true);
-    line(e.cl, e.cr, '#22c55e', false);
-    line({ x: e.base.x - 40 / s, y: e.cb.y }, { x: e.base.x + 40 / s, y: e.cb.y }, '#f59e0b', false);
-    // 흉고 안내선
-    const by = e.dl.y;
-    line({ x: e.base.x - 120 / s * lw, y: by }, { x: e.base.x + 120 / s * lw, y: by }, '#38bdf866', true);
-    line(e.dl, e.dr, '#38bdf8', false);
-    if (usePole) line(e.poleB, e.poleT, '#f472b6', false);
+    if (e.top && e.base) {
+      line({ x: e.base.x, y: e.top.y }, e.base, '#ffffffaa', true);
+      line(e.top, { x: e.base.x, y: e.top.y }, '#ef4444aa', true);
+    }
+    if (e.cl && e.cr) line(e.cl, e.cr, '#22c55e', false);
+    if (e.cb) { const bx = e.base?.x ?? e.cb.x; line({ x: bx - 40 / s, y: e.cb.y }, { x: bx + 40 / s, y: e.cb.y }, '#f59e0b', false); }
+    // 흉고 1.2 m 안내선 (밑동을 찍은 뒤 표시, 흉고 단계에서는 진하게)
+    if (e.base) {
+      const by = breastRow(p, c, bhHeight);
+      const strong = opts.placing === 'dl' || opts.placing === 'dr';
+      const half = (strong ? 1.2 : 0.6) * c.f / c.D;
+      ctx.lineWidth = (strong ? 3 : 2) * lw;
+      line({ x: e.base.x - half, y: by }, { x: e.base.x + half, y: by }, strong ? '#38bdf8' : '#38bdf866', true);
+      ctx.lineWidth = 2 * lw;
+    }
+    if (e.dl && e.dr) line(e.dl, e.dr, '#38bdf8', false);
+    if (usePole && e.poleB && e.poleT) line(e.poleB, e.poleT, '#f472b6', false);
     ctx.setLineDash([]);
-    const keys = Object.keys(HANDLES).filter((k) => usePole || !k.startsWith('pole'));
+    const keys = Object.keys(HANDLES).filter((k) => e[k] && (usePole || !k.startsWith('pole')));
     ctx.font = `${12 * lw}px system-ui, sans-serif`;
     for (const k of keys) {
       const q = S(e[k]);
@@ -292,27 +411,43 @@ export default function PhotoMeasure({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, r.width, r.height);
     const { s, ox, oy } = view.current;
+    cv.dataset.view = `${s},${ox},${oy}`; // 현재 화면 배율·위치 (점검용)
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(photo.canvas, ox, oy, photo.W * s, photo.H * s);
     if (!p || !c) return;
     const act = drag.current?.key;
-    drawOverlay(ctx, p, c, s, ox, oy, { active: act });
+    const aim = drag.current?.aim;
+    drawOverlay(ctx, p, c, s, ox, oy, { active: act, placing: placingRef.current });
 
-    // 돋보기 : 끄는 동안 손가락 반대편 위쪽에 4배 확대
-    if (act) {
-      const e = effPts(p, c)[act];
-      const R = 62, Z = Math.max(s * 4, 0.6);
+    // 조준점 (터치로 찍는 중)
+    if (aim) {
+      const ak = drag.current.aimKey;
+      const ap = { ...aim };
+      if ((ak === 'dl' || ak === 'dr') && p.base) ap.y = breastRow(p, c, bhHeight);
+      const X = ap.x * s + ox, Y = ap.y * s + oy;
+      ctx.strokeStyle = HANDLES[ak].color; ctx.lineWidth = 1.5; ctx.setLineDash([4, 4]);
+      ctx.beginPath(); ctx.moveTo(0, Y); ctx.lineTo(r.width, Y); ctx.moveTo(X, 0); ctx.lineTo(X, r.height); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(X, Y, 10, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // 돋보기 : 끌거나 조준하는 동안 손가락 반대편 위쪽에 확대
+    if (act || aim) {
+      const key = act || drag.current.aimKey;
+      let e = act ? effPts(p, c)[act] : { ...aim };
+      if (aim && (key === 'dl' || key === 'dr') && p.base) e = { x: e.x, y: breastRow(p, c, bhHeight) };
+      const R = 70, Z = Math.max(s * 4, 0.5);
       const fx = drag.current.sx;
       const lx = fx < r.width / 2 ? r.width - R - 12 : R + 12, ly = R + 12;
       ctx.save();
       ctx.beginPath(); ctx.arc(lx, ly, R, 0, Math.PI * 2); ctx.clip();
       ctx.fillStyle = '#000'; ctx.fillRect(lx - R, ly - R, 2 * R, 2 * R);
       ctx.drawImage(photo.canvas, lx - e.x * Z, ly - e.y * Z, photo.W * Z, photo.H * Z);
-      drawOverlay(ctx, p, c, Z, lx - e.x * Z, ly - e.y * Z, { active: act, labels: false });
+      drawOverlay(ctx, p, c, Z, lx - e.x * Z, ly - e.y * Z, { active: act, labels: false, placing: placingRef.current });
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(lx - R, ly); ctx.lineTo(lx + R, ly); ctx.moveTo(lx, ly - R); ctx.lineTo(lx, ly + R); ctx.stroke();
       ctx.restore();
-      ctx.strokeStyle = HANDLES[act].color; ctx.lineWidth = 3;
+      ctx.strokeStyle = HANDLES[key].color; ctx.lineWidth = 3;
       ctx.beginPath(); ctx.arc(lx, ly, R, 0, Math.PI * 2); ctx.stroke();
     }
   };
@@ -332,20 +467,27 @@ export default function PhotoMeasure({
 
   const onDown = (ev) => {
     if (!ptsRef.current) return;
+    ev.preventDefault();
     cvRef.current.setPointerCapture(ev.pointerId);
     const q = local(ev);
     pointers.current.set(ev.pointerId, q);
     if (pointers.current.size === 2) {
-      drag.current = null;
+      drag.current = null; // 두 번째 손가락이 닿으면 조준 취소 → 확대·이동
       const [a, b] = [...pointers.current.values()];
       pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, v: { ...view.current } };
+      schedule(); return;
+    }
+    // 찍는 중 : 한 손가락 = 조준 (손을 떼면 그 자리에 점), 두 손가락 = 확대·이동
+    if (placingRef.current) {
+      const start = toImg(q);
+      drag.current = { aim: start, aimStart: start, aimKey: placingRef.current, start: q, sx: q.x };
       schedule(); return;
     }
     const { s, ox, oy } = view.current;
     const e = effPts(ptsRef.current, camRef.current);
     let best = null, bd = 30;
     for (const k of Object.keys(HANDLES)) {
-      if (!usePole && k.startsWith('pole')) continue;
+      if (!e[k] || (!usePole && k.startsWith('pole'))) continue;
       const d = Math.hypot(e[k].x * s + ox - q.x, e[k].y * s + oy - q.y);
       if (d < bd) { bd = d; best = k; }
     }
@@ -371,6 +513,13 @@ export default function PhotoMeasure({
     }
     const g = drag.current;
     if (!g) return;
+    if (g.aim) {
+      // 처음 터치한 곳에서 손가락 이동량의 절반만큼 조준점 이동 → 미세 조정
+      const k = 0.5 / view.current.s;
+      g.aim = { x: g.aimStart.x + (q.x - g.start.x) * k, y: g.aimStart.y + (q.y - g.start.y) * k };
+      g.sx = q.x;
+      schedule(); return;
+    }
     if (g.pan) {
       view.current = { ...g.v, ox: g.v.ox + q.x - g.start.x, oy: g.v.oy + q.y - g.start.y };
     } else {
@@ -387,15 +536,21 @@ export default function PhotoMeasure({
   };
 
   const onUp = (ev) => {
+    const wasPinch = !!pinch.current;
     pointers.current.delete(ev.pointerId);
     if (pointers.current.size < 2) pinch.current = null;
-    if (pointers.current.size === 0) drag.current = null;
+    const g = drag.current;
+    if (pointers.current.size === 0) {
+      drag.current = null;
+      // 조준 중에 손을 떼면 점 찍기 (두 손가락 확대 중이었다면 찍지 않음)
+      if (g?.aim && !wasPinch && ev.type === 'pointerup' && placingRef.current === g.aimKey) placePoint(g.aimKey, g.aim);
+    }
     schedule();
   };
 
   // 선택한 점을 화살표 버튼으로 1px씩 이동
   const nudge = (dx, dy) => {
-    if (!selected || !pts) return;
+    if (!selected || !pts?.[selected]) return;
     const p = pts[selected];
     setPts({ ...pts, [selected]: { x: p.x + dx, y: p.y + dy } });
   };
@@ -469,7 +624,7 @@ export default function PhotoMeasure({
 
   // ── 측정 사진(표시 포함) 저장 ──
   const exportPhoto = async () => {
-    if (!photo || !pts || !cam) return;
+    if (!photo || !pts || !cam || !measures) return;
     const k = Math.min(1, 2048 / Math.max(photo.W, photo.H));
     const c = document.createElement('canvas');
     c.width = Math.round(photo.W * k); c.height = Math.round(photo.H * k);
@@ -570,15 +725,44 @@ export default function PhotoMeasure({
 
       {step === 'measure' && (
         <div className="pm-measure">
-          <canvas
-            ref={cvRef}
-            className="pm-canvas"
-            onPointerDown={onDown}
-            onPointerMove={onMove}
-            onPointerUp={onUp}
-            onPointerCancel={onUp}
-          />
-          <div className="pm-panel">
+          <div className="pm-stage">
+            <div className="pm-topbar">
+            {placing ? (
+              <div className="pm-guide" style={{ borderColor: HANDLES[placing].color }}>
+                <div className="pm-guide-text">
+                  <b style={{ color: HANDLES[placing].color }}>
+                    {seqMode.current ? `${CIRCLED[order.indexOf(placing)]} ` : '다시 찍기 · '}{HANDLES[placing].label}
+                  </b>
+                  {seqMode.current && <span className="pm-guide-step"> {order.indexOf(placing) + 1}/{order.length}</span>}
+                  <br />{HANDLES[placing].guide}
+                </div>
+                <div className="pm-guide-btns">
+                  {seqMode.current && order.indexOf(placing) > 0 && <button onClick={prevStep}>← 이전</button>}
+                  <button onClick={skipStep}>{seqMode.current ? '건너뛰기' : '취소'}</button>
+                </div>
+                <div className="pm-guide-tip">대략 터치 → 손가락을 천천히 밀어 맞추고 떼기 · 두 손가락으로 확대</div>
+              </div>
+            ) : (
+              <div className="pm-chips">
+                {order.map((k) => (
+                  <button key={k} onClick={() => replacePoint(k)} style={{ borderColor: HANDLES[k].color }}
+                    className={pts?.[k] ? '' : 'pm-chip-missing'}>
+                    {pts?.[k] ? '✓' : '＋'} {HANDLES[k].label}
+                  </button>
+                ))}
+              </div>
+            )}
+            </div>
+            <canvas
+              ref={cvRef}
+              className="pm-canvas"
+              onPointerDown={onDown}
+              onPointerMove={onMove}
+              onPointerUp={onUp}
+              onPointerCancel={onUp}
+            />
+          </div>
+          <div className={'pm-panel' + (placing ? ' pm-panel-min' : '')}>
             {rep && (
               <div className="pm-redo">
                 🔁 <b>No.{rep.treeNo} 재측정</b> — 저장하면 기존 기록을 대체합니다.
@@ -591,6 +775,7 @@ export default function PhotoMeasure({
               <div><span>수관폭</span><b>{fmt(measures?.crown, 1)}</b><i>m</i></div>
               <div><span>흉고직경</span><b>{fmt(measures?.dbh, 1)}</b><i>cm</i></div>
             </div>
+            {!placing && (<>
             <div className="pm-row">
               <label>No.<input inputMode="numeric" value={treeNo} disabled={!!rep} onChange={(e) => { noTouched.current = true; setTreeNo(e.target.value.replace(/\D/g, '')); }} /></label>
               <label>수종<input list="pm-species" value={species} onChange={(e) => setSpecies(e.target.value)} /></label>
@@ -610,14 +795,20 @@ export default function PhotoMeasure({
               </span>}
             </div>
             {showLens && <div className="pm-lensbox">{lensPicker}{lensHint}</div>}
+            <label className="pm-snap">
+              <input type="checkbox" checked={snapOn} onChange={(e) => { setSnapOn(e.target.checked); setLS('photoMeasure.snap', e.target.checked ? '1' : '0'); }} />
+              자동 맞춤 — 터치한 곳 가까이의 경계(수관 끝·줄기 가장자리·꼭대기)에 점을 붙임
+            </label>
             {notes.length > 0 && <p className="pm-note">⚠ {notes.join(' · ')}</p>}
             {msg && <p className="pm-msg">{msg}</p>}
             <div className="pm-actions">
-              <button className="pm-btn" onClick={() => runDetect()} disabled={busy}>다시 인식</button>
-              <button className="pm-btn" onClick={() => fitView()}>화면 맞춤</button>
+              <button className="pm-btn" onClick={startGuided} disabled={busy}>처음부터 찍기</button>
+              <button className="pm-btn" onClick={() => runDetect()} disabled={busy}>자동 점</button>
+              <button className="pm-btn" onClick={() => fitView()}>맞춤</button>
               <button className="pm-btn" onClick={exportPhoto}>사진 저장</button>
               <button className="pm-btn pm-primary" onClick={save} disabled={busy || !measures}>저장</button>
             </div>
+            </>)}
             {savedNo !== null && (
               <div className="pm-actions">
                 <label className="pm-btn pm-primary">

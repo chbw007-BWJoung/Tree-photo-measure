@@ -3,14 +3,17 @@
 //  (React와 무관한 순수 함수 — 단위 테스트 가능)
 // ─────────────────────────────────────────────────────────────
 
-/** 아이폰 16 Pro 렌즈 (35mm 환산 초점거리) — EXIF가 없을 때 사용 */
+/** 흔한 35mm 환산 초점거리 (EXIF가 없을 때 선택) — 아이폰·갤럭시 공통 */
 export const LENSES = [
-  { id: '0.5x', label: '0.5배 (13mm)', f35: 13 },
-  { id: '1x', label: '1배 (24mm)', f35: 24 },
-  { id: '1.2x', label: '1.2배 (28mm)', f35: 28 },
-  { id: '1.5x', label: '1.5배 (35mm)', f35: 35 },
-  { id: '2x', label: '2배 (48mm)', f35: 48 },
-  { id: '5x', label: '5배 (120mm)', f35: 120 },
+  { id: '13', label: '초광각 13mm (아이폰 0.5배)', f35: 13 },
+  { id: '23', label: '기본 23mm (갤럭시 1배)', f35: 23 },
+  { id: '24', label: '기본 24mm (아이폰 1배)', f35: 24 },
+  { id: '26', label: '기본 26mm (구형 아이폰 1배)', f35: 26 },
+  { id: '28', label: '28mm', f35: 28 },
+  { id: '35', label: '35mm', f35: 35 },
+  { id: '48', label: '48mm (아이폰 2배)', f35: 48 },
+  { id: '70', label: '70mm (갤럭시 3배)', f35: 70 },
+  { id: '120', label: '120mm (아이폰 5배)', f35: 120 },
 ];
 
 const FULL_FRAME_DIAG = Math.hypot(36, 24); // 43.27 mm
@@ -61,6 +64,7 @@ function parseTiff(dv, t) {
   };
   let exifPtr = 0;
   readIfd(u32(4), (tag, v) => {
+    if (tag === 0x010f) out.make = v;
     if (tag === 0x0110) out.model = v;
     if (tag === 0x0112) out.orientation = v;
     if (tag === 0x8769) exifPtr = v;
@@ -73,6 +77,14 @@ function parseTiff(dv, t) {
     });
   }
   return out;
+}
+
+/** EXIF 제조사·모델 → 표시용 기종 이름 ('Apple iPhone 16 Pro' → 'iPhone 16 Pro') */
+export function deviceName(exif) {
+  const make = (exif?.make || '').trim(), model = (exif?.model || '').trim();
+  if (!model) return '';
+  if (!make || model.toLowerCase().startsWith(make.toLowerCase()) || /^apple$/i.test(make)) return model;
+  return `${make.charAt(0).toUpperCase()}${make.slice(1)} ${model}`;
 }
 
 /** 35mm 환산 초점거리 → 픽셀 단위 초점거리 (대각선 기준이라 크기 조정에 무관) */
@@ -310,4 +322,67 @@ export function autoDetect(img, cam) {
     },
     notes,
   };
+}
+
+// ── 터치 보조 : 터치한 곳 주변에서 가장 뚜렷한 경계로 맞춤 ─────────────
+/**
+ * img: { data, width, height } (터치 주변을 잘라낸 RGBA 영역)
+ * (cx, cy): 터치 위치 (영역 기준), R: 찾을 범위(px), axis: 'x'(좌우 경계) | 'y'(위아래 경계)
+ * outside: 바깥(배경) 쪽 방향 -1(왼쪽·위) | 1(오른쪽·아래) | 0(모름).
+ *   지정하면 바깥쪽이 고른(하늘처럼 한결같은) 경계만 인정 → 수관 속 하늘 구멍·잎 무늬에 끌려가지 않음
+ * 반환: { pos, strength } — pos는 경계 위치(영역 기준). 뚜렷한 경계가 없으면 null
+ * 가까운 경계를 우선하도록 거리 가중치를 둡니다.
+ */
+export function snapEdge(img, cx, cy, R, axis = 'x', outside = 0) {
+  const { data, width: w, height: h } = img;
+  const lum = (x, y) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return null;
+    const i = (y * w + x) * 4;
+    return (data[i] + data[i + 1] + data[i + 2]) / 3;
+  };
+  // 경계에 수직인 방향으로 ±2 px 평균 (잡음 줄이기)
+  const prof = (t) => {
+    let s = 0, c = 0;
+    for (let k = -2; k <= 2; k++) {
+      const v = axis === 'x' ? lum(t, Math.round(cy) + k) : lum(Math.round(cx) + k, t);
+      if (v !== null) { s += v; c++; }
+    }
+    return c ? s / c : null;
+  };
+  const c0 = Math.round(axis === 'x' ? cx : cy);
+  const r = Math.max(2, Math.round(R));
+  // 양쪽 k 픽셀 평균의 차이 = 계단형 경계 세기 (잎 무늬 같은 잔 변화는 평균에 묻힘)
+  const k = Math.max(2, Math.min(6, Math.round(r / 6)));
+  const P = new Map();
+  const pv = (t) => { if (!P.has(t)) P.set(t, prof(t)); return P.get(t); };
+  const mean = (from, to) => {
+    let s2 = 0, c = 0;
+    for (let t = from; t <= to; t++) { const v = pv(t); if (v !== null) { s2 += v; c++; } }
+    return c ? s2 / c : null;
+  };
+  const spread = (from, to) => {           // 바깥쪽의 고르지 않은 정도 (표준편차)
+    const m = mean(from, to); if (m === null) return 0;
+    let s2 = 0, c = 0;
+    for (let t = from; t <= to; t++) { const v = pv(t); if (v !== null) { s2 += (v - m) ** 2; c++; } }
+    return Math.sqrt(s2 / c);
+  };
+  let best = null, bestScore = 0, bestG = 0;
+  for (let d = -r; d <= r; d++) {
+    const e = c0 + d;                      // 경계 = e-1 과 e 사이
+    const a = mean(e - k, e - 1), b = mean(e, e + k - 1);
+    if (a === null || b === null) continue;
+    const g = Math.abs(b - a);
+    const noise = outside < 0 ? spread(e - 3 * k, e - 1) : outside > 0 ? spread(e, e + 3 * k - 1) : 0;
+    const score = Math.max(0, g - 2 * noise) * (1 - 0.5 * Math.abs(d) / r);
+    if (score > bestScore) { bestScore = score; bestG = g; best = e; }
+  }
+  return best !== null && bestG >= 15 && bestScore >= 8 ? { pos: best, strength: bestG } : null;
+}
+
+/** 기준자 양 끝 점과 길이(m)로 거리 D(m) 역산. 계산할 수 없으면 null */
+export function poleDistance(pts, cam, L) {
+  if (!(L > 0) || !pts?.poleT || !pts?.poleB) return null;
+  const unit = { ...cam, D: 1 };
+  const dy = toPlane(pts.poleT, unit).Y - toPlane(pts.poleB, unit).Y;
+  return dy > 1e-6 ? L / dy : null;
 }

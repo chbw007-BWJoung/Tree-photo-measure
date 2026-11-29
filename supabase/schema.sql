@@ -49,3 +49,12 @@ grant update (archived) on table public.tree_measurements to anon, authenticated
 drop policy if exists "anon archive" on public.tree_measurements;
 create policy "anon archive" on public.tree_measurements
   for update to anon, authenticated using (archived = false) with check (archived = true);
+
+-- 6) 삭제 허용 — 사진 수목측정 앱의 '측정 기록 삭제'용
+--    anon 키는 공개 키이므로 피해 범위를 줄이려고 '최근 7일 · 보관 전' 기록만 지울 수 있게 제한
+grant delete on table public.tree_measurements to anon, authenticated;
+
+drop policy if exists "anon delete recent" on public.tree_measurements;
+create policy "anon delete recent" on public.tree_measurements
+  for delete to anon, authenticated
+  using (archived = false and created_at > now() - interval '7 days');
