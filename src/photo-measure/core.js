@@ -135,13 +135,15 @@ export function computeMeasures(pts, opt) {
     const top = P('top'), base = P('base'), cb = P('cb');
     const cl = P('cl'), cr = P('cr'), dl = P('dl'), dr = P('dr');
     const r = {};
+    r.lean = stemLean(pts, c); // 줄기 기울기(도, + = 오른쪽)
     if (top && base) r.height = top.Y - base.Y;
     if (cb && base) r.clear = cb.Y - base.Y;
     if (cl && cr) r.crown = Math.abs(cr.X - cl.X);
     if (dl && dr) {
       // 원통의 접선 보정 : 겉보기 반폭 → 실제 반지름
       const half = Math.abs(dr.X - dl.X) / 2;
-      r.radius = half * Dc / Math.hypot(Dc, half);
+      // 기울어진 줄기를 수평으로 자른 폭 = 지름 ÷ cos(기울기) → cos(기울기)를 곱해 실제 지름으로
+      r.radius = half * Dc / Math.hypot(Dc, half) * Math.cos(r.lean * Math.PI / 180);
       r.dbh = r.radius * 2 * 100; // cm
     }
     return r;
@@ -158,10 +160,47 @@ export function computeMeasures(pts, opt) {
 
 /** 흉고(지면에서 bh m) 위치의 사진 행 */
 export function breastRow(pts, opt, bh = 1.2) {
-  if (!pts.base) return null;
+  return breastPoint(pts, opt, bh)?.y ?? null;
+}
+
+/** 수직면의 X(m)가 사진 행 y에서 찍히는 열(x 픽셀) */
+export function colForX(X, y, cam) {
+  const ph = (cam.pitch || 0) * Math.PI / 180;
+  const v = cam.H / 2 - y;
+  const t = cam.D / (cam.f * Math.cos(ph) - v * Math.sin(ph));
+  return cam.W / 2 + X / t;
+}
+
+/**
+ * 줄기 기울기(도) : 밑동(base)과 줄기 위쪽 중심(ax)을 이은 선이 수직과 이루는 각. + = 오른쪽.
+ * ax가 없으면 0 (곧은 줄기로 봄). 사진 평면 안(좌우)의 기울기만 잴 수 있습니다.
+ */
+export function stemLean(pts, opt) {
+  if (!pts?.base || !pts?.ax) return 0;
+  const cam = { W: opt.W, H: opt.H, f: opt.f, pitch: opt.pitch || 0, D: opt.D || 1 };
+  const B = toPlane(pts.base, cam), A = toPlane(pts.ax, cam);
+  const dy = A.Y - B.Y;
+  if (dy < 1e-6) return 0;
+  return Math.atan2(A.X - B.X, dy) * 180 / Math.PI;
+}
+
+/** 흉고 지점 : 밑동에서 줄기를 따라 bh m 올라간 곳 (기울어진 줄기면 줄기 방향으로) → 사진 좌표 */
+export function breastPoint(pts, opt, bh = 1.2) {
+  if (!pts?.base) return null;
   const cam = { W: opt.W, H: opt.H, f: opt.f, pitch: opt.pitch || 0, D: opt.D };
-  const yb = toPlane(pts.base, cam).Y;
-  return rowForY(yb + bh, cam);
+  const B = toPlane(pts.base, cam);
+  const th = stemLean(pts, cam) * Math.PI / 180;
+  const y = rowForY(B.Y + bh * Math.cos(th), cam);
+  return { x: colForX(B.X + bh * Math.sin(th), y, cam), y };
+}
+
+/** 줄기 기울기 판정 (기초현황조사표 기준) */
+export function leanClass(deg) {
+  const a = Math.round(Math.abs(deg)); // 조사표 구간은 정수(°) : 10 이하 / 11~14 / 15~24 / 25 이상
+  if (a <= 10) return '안전';
+  if (a <= 14) return '약간위험';
+  if (a <= 24) return '위험';
+  return '매우위험';
 }
 
 /**

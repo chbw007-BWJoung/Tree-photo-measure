@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LENSES, readExif, deviceName, focalPx, autoDetect, computeMeasures, breastRow, findTrunkEdges, rowForY, toPlane,
-  snapEdge, poleDistance,
+  snapEdge, poleDistance, breastPoint, leanClass,
 } from './core.js';
 import { readQueue, writeQueue, flushQueue as flushRows } from './queue.js';
 import './PhotoMeasure.css';
@@ -13,18 +13,19 @@ import './PhotoMeasure.css';
 // guide: 터치 안내 문구, snap: 자동 맞춤 방향('x' 좌우 경계 / 'y' 위아래 경계 / 없음)
 const HANDLES = {
   top: { label: '꼭대기', color: '#ef4444', guide: '나무 꼭대기(가장 높은 잎 끝)를 터치하세요', snap: 'y', out: -1 },
-  base: { label: '밑동', color: '#a855f7', guide: '밑동 — 줄기가 땅과 만나는 곳을 터치하세요' },
+  base: { label: '밑동', color: '#a855f7', guide: '밑동 — 줄기가 땅과 만나는 곳의 줄기 가운데를 터치하세요' },
+  ax: { label: '줄기 축', color: '#14b8a6', guide: '줄기 기울기 — 밑동에서 2~3 m 위 줄기의 한가운데를 터치하세요. 곧은 나무는 건너뛰어도 됩니다' },
   poleB: { label: '기준자 아래', color: '#f472b6', guide: '기준자 아래 끝(땅에 닿은 곳)을 터치하세요' },
   poleT: { label: '기준자 위', color: '#f472b6', guide: '기준자 위 끝을 터치하세요' },
   cb: { label: '지하고', color: '#f59e0b', guide: '지하고 — 첫 번째 산 가지가 줄기에서 갈라지는 곳을 터치하세요' },
   cl: { label: '수관 좌', color: '#22c55e', guide: '수관(잎 덮인 부분) 왼쪽 끝을 터치하세요', snap: 'x', out: -1 },
   cr: { label: '수관 우', color: '#22c55e', guide: '수관 오른쪽 끝을 터치하세요', snap: 'x', out: 1 },
-  dl: { label: '흉고 좌', color: '#38bdf8', guide: '파란 선(지면 위 1.2 m)에서 줄기 왼쪽 가장자리를 터치하세요', snap: 'x' },
+  dl: { label: '흉고 좌', color: '#38bdf8', guide: '파란 선(흉고 1.2 m)에서 줄기 왼쪽 가장자리를 터치하세요', snap: 'x' },
   dr: { label: '흉고 우', color: '#38bdf8', guide: '파란 선에서 줄기 오른쪽 가장자리를 터치하세요', snap: 'x' },
 };
-const ORDER = ['top', 'base', 'cb', 'cl', 'cr', 'dl', 'dr'];
-const ORDER_POLE = ['top', 'base', 'poleB', 'poleT', 'cb', 'cl', 'cr', 'dl', 'dr'];
-const CIRCLED = '①②③④⑤⑥⑦⑧⑨';
+const ORDER = ['top', 'base', 'ax', 'cb', 'cl', 'cr', 'dl', 'dr'];
+const ORDER_POLE = ['top', 'base', 'poleB', 'poleT', 'ax', 'cb', 'cl', 'cr', 'dl', 'dr'];
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩';
 const DEFAULT_SPECIES = ['은행나무', '왕벚나무', '느티나무', '이팝나무', '양버즘나무', '소나무', '메타세쿼이아', '회화나무', '단풍나무', '중국단풍', '팽나무', '벚나무', '스트로브잣나무', '배롱나무'];
 const TABLE = 'tree_measurements';
 
@@ -334,7 +335,8 @@ export default function PhotoMeasure({
     const pxPerM = cam.f / cam.D;
     const want = Math.min(6, r.width / (1.6 * pxPerM)); // 화면 폭 = 약 1.6 m
     if (view.current.s >= want * 0.95 && placing === 'dr') return;
-    const cx = ptsRef.current.dl ? ptsRef.current.dl.x + 0.15 * pxPerM : ptsRef.current.base.x;
+    const bp = breastPoint(ptsRef.current, cam, bhHeight);
+    const cx = ptsRef.current.dl ? ptsRef.current.dl.x + 0.15 * pxPerM : bp.x;
     view.current = { s: want, ox: r.width / 2 - cx * want, oy: r.height * 0.45 - by * want };
     schedule();
   }, [placing]); // eslint-disable-line
@@ -365,13 +367,18 @@ export default function PhotoMeasure({
     }
     if (e.cl && e.cr) line(e.cl, e.cr, '#22c55e', false);
     if (e.cb) { const bx = e.base?.x ?? e.cb.x; line({ x: bx - 40 / s, y: e.cb.y }, { x: bx + 40 / s, y: e.cb.y }, '#f59e0b', false); }
-    // 흉고 1.2 m 안내선 (밑동을 찍은 뒤 표시, 흉고 단계에서는 진하게)
+    // 줄기 축 (밑동 → 줄기 위쪽 중심, 기울기 표시)
+    if (e.base && e.ax) {
+      const ex = { x: e.base.x + (e.ax.x - e.base.x) * 1.3, y: e.base.y + (e.ax.y - e.base.y) * 1.3 };
+      line(e.base, ex, '#14b8a6', true);
+    }
+    // 흉고 안내선 : 줄기를 따라 1.2 m 지점 (밑동을 찍은 뒤 표시, 흉고 단계에서는 진하게)
     if (e.base) {
-      const by = breastRow(p, c, bhHeight);
+      const bp = breastPoint(p, c, bhHeight);
       const strong = opts.placing === 'dl' || opts.placing === 'dr';
       const half = (strong ? 1.2 : 0.6) * c.f / c.D;
       ctx.lineWidth = (strong ? 3 : 2) * lw;
-      line({ x: e.base.x - half, y: by }, { x: e.base.x + half, y: by }, strong ? '#38bdf8' : '#38bdf866', true);
+      line({ x: bp.x - half, y: bp.y }, { x: bp.x + half, y: bp.y }, strong ? '#38bdf8' : '#38bdf866', true);
       ctx.lineWidth = 2 * lw;
     }
     if (e.dl && e.dr) line(e.dl, e.dr, '#38bdf8', false);
@@ -645,7 +652,8 @@ export default function PhotoMeasure({
     drawOverlay(ctx, pts, cam, k, 0, 0, { scale: sc });
     const lines = [
       `No.${treeNo || '–'} ${species || ''}`.trim(),
-      `수고 ${fmt(measures.height, 1)}m  지하고 ${fmt(measures.clear, 1)}m  수관폭 ${fmt(measures.crown, 1)}m  흉고 ${fmt(measures.dbh, 1)}cm`,
+      `수고 ${fmt(measures.height, 1)}m  지하고 ${fmt(measures.clear, 1)}m  수관폭 ${fmt(measures.crown, 1)}m  흉고 ${fmt(measures.dbh, 1)}cm`
+        + (pts.ax ? `  줄기기울기 ${Math.abs(measures.lean).toFixed(1)}°${measures.lean >= 0 ? '우' : '좌'}` : ''),
       `${device ? device + ' · ' : ''}거리 ${fmt(measures.Dused, 2)}m · 초점 ${f35}mm(${f35Source}) · 기울기 ${pitchDeg}° · ${new Date().toLocaleString('ko-KR')}`,
     ];
     ctx.font = `${14 * sc}px system-ui, sans-serif`;
@@ -735,6 +743,8 @@ export default function PhotoMeasure({
             <li>1배 렌즈로 세로로 들고, <b>폰을 수평으로</b> 유지한 채 나무 전체가 들어오게 찍으세요.</li>
             <li>거리는 줄자나 레이저 거리계로 <b>줄기 중심까지 수평거리</b>를 재세요. 수고 이상 떨어지면 정확합니다.</li>
             <li>밑동이 가려지거나 경사지라면 <b>기준자</b>(예: 2 m 측간)를 줄기 옆에 세우고 찍으세요.</li>
+            <li><b>기울어진 나무</b>는 기울어진 방향의 <b>옆(직각 방향)</b>에서 찍으세요. 사진에서 줄기가 좌우로 기울어 보여야 정확합니다.
+              카메라 쪽이나 반대쪽으로 기울어 보이면 수고가 틀립니다.</li>
           </ul>
           {msg && !(savedNo !== null && !photo) && <p className="pm-msg">{msg}</p>}
           {pending > 0 && <p className="pm-msg">전송 대기 {pending}건 <button className="pm-btn" onClick={flushQueue}>지금 전송</button></p>}
@@ -793,6 +803,12 @@ export default function PhotoMeasure({
               <div><span>수관폭</span><b>{fmt(measures?.crown, 1)}</b><i>m</i></div>
               <div><span>흉고직경</span><b>{fmt(measures?.dbh, 1)}</b><i>cm</i></div>
             </div>
+            {pts?.ax && measures && (
+              <div className={'pm-lean pm-lean-' + leanClass(measures.lean)}>
+                줄기 기울기 <b>{Math.abs(measures.lean).toFixed(1)}°</b> {measures.lean >= 0 ? '오른쪽' : '왼쪽'} · {leanClass(measures.lean)}
+                {Math.abs(measures.lean) > 2 && <span> (흉고직경·흉고 위치 보정됨)</span>}
+              </div>
+            )}
             {!placing && (<>
             <div className="pm-row">
               <label>No.<input inputMode="numeric" value={treeNo} disabled={!!rep} onChange={(e) => { noTouched.current = true; setTreeNo(e.target.value.replace(/\D/g, '')); }} /></label>

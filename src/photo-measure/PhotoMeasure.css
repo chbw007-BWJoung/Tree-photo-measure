@@ -65,3 +65,8 @@
 .pm-saved{background:#14321b;border:1px solid #2e7d32;color:#bbf7d0;border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:14px;line-height:1.5}
 .pm-saved-next{color:#e5e7eb;margin:4px 0 8px}
 .pm-saved .pm-btn{width:100%}
+.pm-lean{font-size:13px;margin:2px 0 4px;padding:5px 8px;border-radius:8px;background:#222;color:#e5e7eb}
+.pm-lean span{color:#9ca3af;font-size:12px}
+.pm-lean-약간위험{background:#3b330b;color:#fde68a}
+.pm-lean-위험{background:#3f1d0b;color:#fdba74}
+.pm-lean-매우위험{background:#450a0a;color:#fca5a5}
