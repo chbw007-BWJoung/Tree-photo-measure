@@ -133,18 +133,34 @@ export function computeMeasures(pts, opt) {
     const c = { ...cam, D: Dc };
     const P = (k) => (pts[k] ? toPlane(pts[k], c) : null);
     const top = P('top'), base = P('base'), cb = P('cb');
-    const cl = P('cl'), cr = P('cr'), dl = P('dl'), dr = P('dr');
+    const cl = P('cl'), cr = P('cr');
     const r = {};
     r.lean = stemLean(pts, c); // 줄기 기울기(도, + = 오른쪽)
     if (top && base) r.height = top.Y - base.Y;
     if (cb && base) r.clear = cb.Y - base.Y;
     if (cl && cr) r.crown = Math.abs(cr.X - cl.X);
-    if (dl && dr) {
-      // 원통의 접선 보정 : 겉보기 반폭 → 실제 반지름
-      const half = Math.abs(dr.X - dl.X) / 2;
-      // 기울어진 줄기를 수평으로 자른 폭 = 지름 ÷ cos(기울기) → cos(기울기)를 곱해 실제 지름으로
-      r.radius = half * Dc / Math.hypot(Dc, half) * Math.cos(r.lean * Math.PI / 180);
-      r.dbh = r.radius * 2 * 100; // cm
+    // 줄기별 흉고직경 : 원통 접선 보정(겉보기 반폭 → 반지름) 후,
+    // 기울어진 줄기를 수평으로 자른 폭 = 지름 ÷ cos(기울기) 이므로 cos(기울기)를 곱해 실제 지름으로
+    const stemDbh = (n) => {
+      const k = stemKeys(n);
+      const L = P(k.dl), R = P(k.dr);
+      if (!L || !R) return null;
+      const half = Math.abs(R.X - L.X) / 2;
+      const lean = stemLean(pts, c, k.ax);
+      const radius = half * Dc / Math.hypot(Dc, half) * Math.cos(lean * Math.PI / 180);
+      return { radius, dbh: radius * 2 * 100, lean };
+    };
+    const n = Math.max(1, opt.stems || 1);
+    const st = [];
+    for (let i = 1; i <= n; i++) st.push(stemDbh(i));
+    if (st[0]) r.radius = st[0].radius;
+    const got = st.filter(Boolean);
+    if (n === 1) { if (st[0]) r.dbh = st[0].dbh; } // cm
+    else if (got.length) {
+      r.stems = st.map((x) => (x ? x.dbh : null));         // 줄기별 흉고직경(cm)
+      r.dbhText = dbhText(got.map((x) => x.dbh));          // 'x+x1' 기록값
+      r.dbh = multiStemDbh(got.map((x) => x.dbh));         // 숫자 칸 : 70 % 규칙 채택값
+      r.stemsDone = got.length === n;
     }
     return r;
   };
@@ -159,9 +175,27 @@ export function computeMeasures(pts, opt) {
 }
 
 /** 흉고(지면에서 bh m) 위치의 사진 행 */
-export function breastRow(pts, opt, bh = 1.2) {
-  return breastPoint(pts, opt, bh)?.y ?? null;
+export function breastRow(pts, opt, bh = 1.2, axKey = 'ax') {
+  return breastPoint(pts, opt, bh, axKey)?.y ?? null;
 }
+
+// ── 쌍간·다간 : 줄기 n의 점 이름 (1번 줄기 = ax·dl·dr, 2번부터 ax2·dl2·dr2 …) ──
+export const stemKeys = (n) => (n === 1 ? { ax: 'ax', dl: 'dl', dr: 'dr' } : { ax: 'ax' + n, dl: 'dl' + n, dr: 'dr' + n });
+/** 점 이름이 몇 번 줄기의 것인지 (ax·dl·dr 계열이 아니면 0) */
+export const stemOf = (key) => {
+  const m = /^(ax|dl|dr)(\d*)$/.exec(key || '');
+  return m ? (m[2] ? +m[2] : 1) : 0;
+};
+
+/** 조경공사 시방서 쌍간 규칙 : 줄기별 흉고직경 합의 70 %와 최대 흉고직경 중 큰 값 */
+export function multiStemDbh(list) {
+  const v = list.filter((d) => d > 0);
+  if (!v.length) return null;
+  if (v.length === 1) return v[0];
+  return Math.max(0.7 * v.reduce((a, b) => a + b, 0), Math.max(...v));
+}
+/** 기록 형식 'x+x1' (소수 첫째 자리) */
+export const dbhText = (list) => list.map((d) => (Math.round(d * 10) / 10).toFixed(1)).join('+');
 
 /** 수직면의 X(m)가 사진 행 y에서 찍히는 열(x 픽셀) */
 export function colForX(X, y, cam) {
@@ -175,21 +209,21 @@ export function colForX(X, y, cam) {
  * 줄기 기울기(도) : 밑동(base)과 줄기 위쪽 중심(ax)을 이은 선이 수직과 이루는 각. + = 오른쪽.
  * ax가 없으면 0 (곧은 줄기로 봄). 사진 평면 안(좌우)의 기울기만 잴 수 있습니다.
  */
-export function stemLean(pts, opt) {
-  if (!pts?.base || !pts?.ax) return 0;
+export function stemLean(pts, opt, axKey = 'ax') {
+  if (!pts?.base || !pts?.[axKey]) return 0;
   const cam = { W: opt.W, H: opt.H, f: opt.f, pitch: opt.pitch || 0, D: opt.D || 1 };
-  const B = toPlane(pts.base, cam), A = toPlane(pts.ax, cam);
+  const B = toPlane(pts.base, cam), A = toPlane(pts[axKey], cam);
   const dy = A.Y - B.Y;
   if (dy < 1e-6) return 0;
   return Math.atan2(A.X - B.X, dy) * 180 / Math.PI;
 }
 
 /** 흉고 지점 : 밑동에서 줄기를 따라 bh m 올라간 곳 (기울어진 줄기면 줄기 방향으로) → 사진 좌표 */
-export function breastPoint(pts, opt, bh = 1.2) {
+export function breastPoint(pts, opt, bh = 1.2, axKey = 'ax') {
   if (!pts?.base) return null;
   const cam = { W: opt.W, H: opt.H, f: opt.f, pitch: opt.pitch || 0, D: opt.D };
   const B = toPlane(pts.base, cam);
-  const th = stemLean(pts, cam) * Math.PI / 180;
+  const th = stemLean(pts, cam, axKey) * Math.PI / 180;
   const y = rowForY(B.Y + bh * Math.cos(th), cam);
   return { x: colForX(B.X + bh * Math.sin(th), y, cam), y };
 }

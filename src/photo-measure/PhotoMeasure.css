@@ -70,3 +70,8 @@
 .pm-lean-약간위험{background:#3b330b;color:#fde68a}
 .pm-lean-위험{background:#3f1d0b;color:#fdba74}
 .pm-lean-매우위험{background:#450a0a;color:#fca5a5}
+.pm-dbh-text{font-size:16px!important;word-break:break-all}
+.pm-multi{margin:4px 0;padding:8px 10px;border-radius:10px;background:#1e293b;border:1px solid #38bdf8;color:#e0f2fe;font-size:13px;line-height:1.5}
+.pm-multi-sum{margin-top:4px;color:#bae6fd;font-size:12px}
+.pm-multi-btns{display:flex;gap:6px;margin-top:6px}
+.pm-multi-btns .pm-btn{flex:1;font-size:13px;padding:8px 6px}

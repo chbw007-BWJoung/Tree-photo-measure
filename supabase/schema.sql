@@ -12,7 +12,8 @@ create table if not exists public.tree_measurements (
   species       text,                            -- 수종
   height        double precision,                -- 수고 (m)
   clear_length  double precision,                -- 지하고 (m)
-  dbh           double precision,                -- 흉고직경 (cm)
+  dbh           double precision,                -- 흉고직경 (cm) — 쌍간·다간은 70 % 규칙 채택값
+  dbh_text      text,                            -- 쌍간·다간 줄기별 흉고직경 'x+x1' (예: 20.0+15.0)
   crown_width   double precision,                -- 수관폭 (m)
   azimuth       integer,                         -- 방위각 (0~359°)
   height_angle  double precision,                -- 꼭대기 조준 고도각 (°) (아이폰 AR)
@@ -24,6 +25,7 @@ create table if not exists public.tree_measurements (
 alter table public.tree_measurements add column if not exists tree_no      integer;
 alter table public.tree_measurements add column if not exists species      text;
 alter table public.tree_measurements add column if not exists dbh          double precision;
+alter table public.tree_measurements add column if not exists dbh_text     text;
 alter table public.tree_measurements add column if not exists height_angle double precision;
 alter table public.tree_measurements add column if not exists branch_angle double precision;
 alter table public.tree_measurements add column if not exists archived     boolean not null default false;

@@ -4,6 +4,20 @@ export const QUEUE_KEY = 'photoMeasure.pending.v1';
 export const readQueue = () => { try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch { return []; } };
 export const writeQueue = (q) => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q)); } catch { /* 저장 불가 */ } };
 
+/**
+ * 한 행 저장. DB에 dbh_text(쌍간 'x+x1') 칸이 아직 없으면 그 칸만 빼고 다시 저장.
+ * 반환: { error, droppedText }
+ */
+export async function insertRow(supabase, table, row) {
+  let { error } = await supabase.from(table).insert(row);
+  if (error && row.dbh_text !== undefined && /dbh_text/.test(error.message || '')) {
+    const { dbh_text: _omit, ...rest } = row; // eslint-disable-line no-unused-vars
+    ({ error } = await supabase.from(table).insert(rest));
+    return { error, droppedText: !error };
+  }
+  return { error, droppedText: false };
+}
+
 let running = null; // 동시에 두 번 전송되지 않도록 (중복 저장 방지)
 
 /** 대기열을 Supabase로 전송. 반환: { sent, left } */
@@ -19,7 +33,7 @@ async function flushOnce(supabase, table) {
   const done = [];
   for (const item of q) {
     const { _replace, ...row } = item;
-    const { error } = await supabase.from(table).insert(row);
+    const { error } = await insertRow(supabase, table, row);
     if (error) continue; // 실패한 항목은 대기열에 남음
     done.push(item);
     if (_replace?.length) await supabase.from(table).delete().in('id', _replace);
@@ -30,4 +44,3 @@ async function flushOnce(supabase, table) {
   writeQueue(now);
   return { sent: done.length, left: now.length };
 }
-

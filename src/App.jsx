@@ -55,7 +55,7 @@ export default function App() {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 6000); // 오프라인에서 무한 대기 방지
     const { data, error } = await supabase.from(TABLE)
-      .select('id,created_at,tree_no,species,height,clear_length,dbh,crown_width')
+      .select('*') // dbh_text(쌍간 x+x1) 칸이 아직 없는 DB에서도 동작
       .eq('archived', false).gte('created_at', ds.toISOString()).lt('created_at', de.toISOString())
       .order('created_at', { ascending: false })
       .abortSignal(ctrl.signal);
@@ -235,7 +235,7 @@ export default function App() {
                 {rows.map((r) => (
                   <tr key={r.key} className={r.pending ? 'pending' : ''}>
                     <td><b>{r.tree_no ?? '–'}</b></td><td>{r.species || ''}</td>
-                    <td>{f1(r.height)}</td><td>{f1(r.dbh)}</td><td>{f1(r.crown_width)}</td><td>{f1(r.clear_length)}</td>
+                    <td>{f1(r.height)}</td><td>{r.dbh_text || f1(r.dbh)}</td><td>{f1(r.crown_width)}</td><td>{f1(r.clear_length)}</td>
                     <td className="muted">{r.pending ? '대기' : hm(r.created_at)}</td>
                     <td className="acts">
                       <button className="redo" onClick={() => startRemeasure(r.tree_no)} disabled={!r.tree_no}
