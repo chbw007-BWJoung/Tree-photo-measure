@@ -130,7 +130,8 @@ src/App.jsx                    홈 화면 (측정 기록 목록, 설정)
 src/supabaseClient.js          Supabase 연결 (환경변수)
 src/photo-measure/             측정 화면 · 계산 · 오프라인 대기열
 supabase/schema.sql            테이블·권한 설정 (새 프로젝트일 때만)
-supabase/add_delete.sql        기록 삭제(삭제 표시) 기능 추가 — 기존 프로젝트에 한 번 실행
+supabase/allow_delete.sql      기록 삭제·재측정 권한 추가 — 기존 프로젝트에 한 번 실행
+supabase/add_dbh_text.sql      쌍간·다간 x+x1 기록 칸 추가 — 기존 프로젝트에 한 번 실행
 ```
 
 ## 계산 방식
